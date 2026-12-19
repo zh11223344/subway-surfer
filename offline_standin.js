@@ -15,7 +15,7 @@ window.__standinSDKs = ["poki"];
   };
   var param = function (n) { try { return new URLSearchParams(location.search).get(n); } catch (e) { return null; } };
   var later = function (f) { setTimeout(function () { try { f(); } catch (e) { console.error(e); } }, 0); };
-  // unknown functions: log and return a resolved promise, so newer SDK calls do not crash the game
+  /* unknown functions: log and return a resolved promise, so newer SDK calls do not crash the game */
   function soft(base, label) {
     if (typeof Proxy === "undefined") return base;
     return new Proxy(base, {
@@ -25,6 +25,43 @@ window.__standinSDKs = ["poki"];
         return function () { log(label + "." + k + "()"); return P(); };
       }
     });
+  }
+
+  /* Block dynamic loading of publisher SDK scripts (they contain sitelocks) */
+  if (want.length > 0) {
+    var _origCreate = document.createElement.bind(document);
+    var _blockPatterns = [/poki-sdk/i, /game-cdn\.poki\.com/i, /crazygames-sdk/i, /gamedistribution/i, /gamemonetize/i];
+    document.createElement = function(tag) {
+      var el = _origCreate(tag);
+      if (tag.toLowerCase() === "script") {
+        var _origSetAttr = el.setAttribute.bind(el);
+        el.setAttribute = function(name, value) {
+          if (name.toLowerCase() === "src" && _blockPatterns.some(function(p) { return p.test(value); })) {
+            log("blocked SDK script load: " + value);
+            return; // don't set src - script won't load
+          }
+          return _origSetAttr(name, value);
+        };
+        // Also intercept direct .src assignment
+        try {
+          var _srcDesc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, "src");
+          if (_srcDesc) {
+            Object.defineProperty(el, "src", {
+              get: _srcDesc.get ? _srcDesc.get.bind(el) : function() { return el.getAttribute("src") || ""; },
+              set: function(v) {
+                if (_blockPatterns.some(function(p) { return p.test(v); })) {
+                  log("blocked SDK script src: " + v);
+                  return;
+                }
+                _srcDesc.set.call(el, v);
+              },
+              configurable: true
+            });
+          }
+        } catch(e) {}
+      }
+      return el;
+    };
   }
 
   /* ---------------- Poki ---------------- */
@@ -54,6 +91,14 @@ window.__standinSDKs = ["poki"];
       getLeaderboard: function () { return P([]); }, sendHighscore: noop,
       getSharableURL: function () { return P(location.href); }
     }, "PokiSDK");
+    // Freeze so the bootstrap SDK can't overwrite our standin
+    try {
+      Object.defineProperty(window, "PokiSDK", {
+        value: window.PokiSDK,
+        writable: false,
+        configurable: false
+      });
+    } catch(e) {}
   }
 
   /* ---------------- CrazyGames (SDK v3 and v2) ---------------- */
